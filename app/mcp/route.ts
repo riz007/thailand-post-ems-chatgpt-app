@@ -1,6 +1,7 @@
 import { baseURL } from "@/baseUrl";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
+import { normalizeTpResponse, trackByBarcode } from "../lib/thailandpost";
 
 const getAppsSdkCompatibleHtml = async (baseUrl: string, path: string) => {
   const result = await fetch(`${baseUrl}${path}`);
@@ -29,15 +30,14 @@ function widgetMeta(widget: ContentWidget) {
 }
 
 const handler = createMcpHandler(async (server) => {
-  const html = await getAppsSdkCompatibleHtml(baseURL, "/");
-
+  const htmlHome = await getAppsSdkCompatibleHtml(baseURL, "/");
   const contentWidget: ContentWidget = {
     id: "show_content",
     title: "Show Content",
     templateUri: "ui://widget/content-template.html",
     invoking: "Loading content...",
     invoked: "Content loaded",
-    html: html,
+    html: htmlHome,
     description: "Displays the homepage content",
     widgetDomain: "https://nextjs.org/docs",
   };
@@ -69,31 +69,97 @@ const handler = createMcpHandler(async (server) => {
     })
   );
 
-  server.registerTool(
-    contentWidget.id,
+  // register tracker widget resource (renders our /tracker page)
+  const htmlTracker = await getAppsSdkCompatibleHtml(baseURL, "/tracker");
+  const trackerWidget: ContentWidget = {
+    id: "tracker_widget",
+    title: "Thailand Post Tracker",
+    templateUri: "ui://widget/tracker.html",
+    invoking: "Fetching tracking info...",
+    invoked: "Tracking loaded",
+    html: htmlTracker,
+    description: "Track Thailand Post parcels",
+    widgetDomain: "https://track.thailandpost.co.th",
+  };
+
+  server.registerResource(
+    "tracker-widget",
+    trackerWidget.templateUri,
     {
-      title: contentWidget.title,
-      description:
-        "Fetch and display the homepage content with the name of the user",
-      inputSchema: {
-        name: z.string().describe("The name of the user to display on the homepage"),
+      title: trackerWidget.title,
+      description: trackerWidget.description,
+      mimeType: "text/html+skybridge",
+      _meta: {
+        "openai/widgetDescription": trackerWidget.description,
+        "openai/widgetPrefersBorder": true,
+        "openai/widgetDomain": trackerWidget.widgetDomain,
       },
-      _meta: widgetMeta(contentWidget),
     },
-    async ({ name }) => {
-      return {
-        content: [
-          {
-            type: "text",
-            text: name,
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "text/html+skybridge",
+          text: `<html>${trackerWidget.html}</html>`,
+          _meta: {
+            "openai/widgetDescription": trackerWidget.description,
+            "openai/widgetPrefersBorder": true,
+            "openai/widgetDomain": trackerWidget.widgetDomain,
           },
-        ],
-        structuredContent: {
-          name: name,
-          timestamp: new Date().toISOString(),
         },
-        _meta: widgetMeta(contentWidget),
-      };
+      ],
+    })
+  );
+
+  // register the tracker tool
+  server.registerTool(
+    "track_thailand_post",
+    {
+      title: "Track Thailand Post parcel",
+      description: "Track a Thailand Post parcel by its barcode / tracking number",
+      inputSchema: {
+        barcode: z.string().describe("13-digit Thailand Post tracking barcode"),
+      },
+      _meta: widgetMeta(trackerWidget),
+    },
+    async ({ barcode }) => {
+      // Server-side call to Thailand Post
+      const clean = String(barcode).trim().toUpperCase();
+      try {
+        const raw = await trackByBarcode([clean]);
+        const items = normalizeTpResponse(raw);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Tracking result for ${clean}`,
+            },
+          ],
+          structuredContent: {
+            barcode: clean,
+            items,
+            raw,
+            timestamp: new Date().toISOString(),
+          },
+          _meta: widgetMeta(trackerWidget),
+        };
+      } catch (err: any) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error tracking ${clean}: ${err?.message ?? "unknown"}`,
+            },
+          ],
+          structuredContent: {
+            barcode: clean,
+            error: String(err?.message ?? err),
+            timestamp: new Date().toISOString(),
+          },
+          _meta: widgetMeta(trackerWidget),
+        };
+      }
     }
   );
 });
