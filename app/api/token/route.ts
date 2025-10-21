@@ -6,6 +6,6 @@ export async function GET() {
     const token = await getToken();
     return NextResponse.json({ token });
   } catch (error) {
-    return NextResponse.json({ error: error?.message ?? "unknown" }, { status: 500 });
+    return NextResponse.json({ error: (error as any)?.message ?? "unknown" }, { status: 500 });
   }
 }
